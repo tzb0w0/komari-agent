@@ -216,7 +216,7 @@ var (
 
 // routeStateVersion 标识缓存格式；旧版本缓存（可能含运营商名 / ASN 等
 // 非线路名的脏数据）一律丢弃，等本进程重新探测后再落盘。
-const routeStateVersion = 6
+const routeStateVersion = 7
 
 // routeState 是落盘的探测结果，保证重启后首屏不至于空白。
 type routeState struct {
@@ -556,7 +556,25 @@ type hopFacts struct {
 	hasASN bool
 }
 
+// carrierASNs 是本判定能识别的运营商 ASN。只要这一跳查到了其中任意一个，
+// 就以 ASN 为准、不再用前缀猜：223.120.x 既可能属 CMI(AS58453) 也可能属
+// CMIN2(AS58807)，只看前缀会把普通 CMI 全部标成 CMIN2。
+var carrierASNs = map[int]struct{}{
+	4134: {}, 4809: {}, 9929: {}, 58807: {}, 4837: {}, 58453: {}, 9808: {},
+}
+
 func (f routeFeature) match(h hopFacts) bool {
+	if h.hasASN {
+		if _, known := carrierASNs[h.asn]; known {
+			for _, a := range f.asn {
+				if h.asn == a {
+					return true
+				}
+			}
+			// ASN 已确认属于别家运营商，前缀再像也不能认
+			return false
+		}
+	}
 	for _, p := range f.prefix {
 		if strings.HasPrefix(h.ip, p) {
 			return true

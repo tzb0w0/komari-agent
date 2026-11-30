@@ -17,6 +17,7 @@ var testASNTable = map[string][2]interface{}{
 	"219.158.1.1": {4837, "CN"},  // 169 广州
 	"223.120.1.1": {58807, "US"}, // CMIN2 洛杉矶
 	"223.120.2.1": {58807, "CN"}, // CMIN2 上海
+	"223.120.9.9": {58453, "CN"}, // 同前缀但属 CMI（223.120 段两家都在用）
 	"223.118.1.1": {58453, "CN"}, // CMI
 	"221.183.1.1": {9808, "CN"},  // CMNET
 	"210.14.1.1":  {0, "CN"},     // 城域节点，无 ASN
@@ -135,6 +136,15 @@ func TestClassifyHops(t *testing.T) {
 			target:   "移动",
 			hops:     []string{"199.102.1.1", "223.120.1.1", "223.118.1.1"},
 			wantName: "CMIN2", wantTier: "premium", wantHop: "223.120.1.1",
+			wantCross: false,
+		},
+		{
+			// 223.120 这个前缀 CMI 与 CMIN2 都在用，只看前缀会把普通移动
+			// 国际出口全标成 CMIN2；ASN 能区分时必须听 ASN 的。
+			desc:     "223.120 但 ASN 属 CMI(58453) → 判 CMI",
+			target:   "移动",
+			hops:     []string{"199.102.1.1", "223.120.9.9", "221.183.1.1"},
+			wantName: "CMI", wantTier: "standard", wantHop: "223.120.9.9",
 			wantCross: false,
 		},
 		{
