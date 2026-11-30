@@ -42,6 +42,7 @@ type RouteInfo struct {
 	Backbone string `json:"backbone,omitempty"` // 骨干网归属：电信 / 联通 / 移动
 	Cross    bool   `json:"cross,omitempty"`    // 目标运营商与骨干归属不一致（仅供数据侧参考，界面不显示）
 	Hops     string `json:"hops"`               // 命中的关键节点（便于核对）
+	Reason   string `json:"reason,omitempty"`   // 判定依据，例如让 CN2 降级为 GT 的 202.97 跳
 }
 
 // defaultRouteTargets 仅在还没收到任何监控任务时用于兜底探测。
@@ -323,6 +324,7 @@ func probeRoute(carrier, host string, port int, pingType string) RouteInfo {
 	c := classifyRoute(hops, host)
 	info.Name, info.Tier = c.name, c.tier
 	info.Backbone = c.carrier
+	info.Reason = c.reason
 	info.Cross = carrier != "" && c.carrier != "" && carrier != c.carrier
 	// 把「命中跳及其前几跳」一起上报，面板 tooltip 直接可见，
 	// 出现偏差时用户不用猜、也不需要再跑 nq 就能核对
@@ -545,6 +547,7 @@ func lookupTXTDoH(name string) []string {
 // routeClass 是单条目标的判定结果。
 type routeClass struct {
 	name, tier, carrier, hop string
+	reason                   string // 判定依据（例如让 CN2 降级为 GT 的 202.97 跳）
 	matched                  bool
 }
 
@@ -632,13 +635,14 @@ func coreStart(facts []hopFacts) int {
 // coreHas163Backbone 判断核心段是否混有 202.97（163 骨干网）。
 // 只认 202.97 前缀：AS4134 还包含 113.96 等省级段，CN2 GIA 落地后同样会
 // 经过 AS4134，用 ASN 判断会把纯 GIA 误标成 GT。
-func coreHas163Backbone(core []hopFacts) bool {
+// 返回命中的那一跳，便于把「为什么判 GT」写进上报结果。
+func coreHas163Backbone(core []hopFacts) (string, bool) {
 	for _, h := range core {
 		if strings.HasPrefix(h.ip, "202.97.") {
-			return true
+			return h.ip, true
 		}
 	}
-	return false
+	return "", false
 }
 
 func firstHit(f routeFeature, facts []hopFacts) (bool, string) {
@@ -685,8 +689,10 @@ func classifyRoute(hops []string, target ...string) routeClass {
 
 	// 规则 1 / 4：CN2。命中 59.43 后看核心段是否混有 202.97 区分 GIA / GT。
 	if ok, hop := firstHit(featCN2GIA, facts); ok {
-		if coreHas163Backbone(core) {
-			return pick(featCN2GT, hop)
+		if bad, isGT := coreHas163Backbone(core); isGT {
+			c := pick(featCN2GT, hop)
+			c.reason = bad
+			return c
 		}
 		return pick(featCN2GIA, hop)
 	}
