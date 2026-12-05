@@ -72,7 +72,7 @@ var (
 // target 可能是 1.2.3.4、host、host:80 甚至 [v6]:443，这里统一拆成 host + port。
 // taskName 是后台填写的任务名（如「广东电信」），用于判断目的运营商：
 // 同样的路径前缀，对电信目标和对联通目标代表的线路完全不同。
-func SetRouteTarget(taskID uint, taskName, target, pingType string) {
+func SetRouteTarget(taskID uint, taskName, target, pingType, probeIP string) {
 	// 先恢复落盘的探测结果，让重启后的首屏不至于空白。
 	// 注意：loadRouteState 只恢复结果、不恢复探测时间，本进程仍会重新检测一次。
 	routeStateOnce.Do(loadRouteState)
@@ -80,9 +80,20 @@ func SetRouteTarget(taskID uint, taskName, target, pingType string) {
 	if taskID == 0 || host == "" {
 		return
 	}
+	typ := strings.ToLower(pingType)
+	// 后台配置了线路检测 IP 时，线路探测固定走它（ICMP），不再跟随监控目标：
+	// 监控目标常是 CDN 域名/业务端口，路径只有几跳，判不出骨干线路。
+	if r := strings.TrimSpace(probeIP); r != "" {
+		if h, p := splitHostPort(r); h != "" {
+			host, port, typ = h, p, "icmp"
+			if port > 0 {
+				port = 0 // 线路检测 IP 用 ICMP，端口无意义
+			}
+		}
+	}
 	next := routeTarget{
 		taskID: taskID, carrier: carrierFromName(taskName),
-		host: host, port: port, typ: strings.ToLower(pingType),
+		host: host, port: port, typ: typ,
 	}
 
 	monitoredMu.Lock()

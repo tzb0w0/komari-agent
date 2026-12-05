@@ -391,14 +391,15 @@ func processV2Event(conn *ws.SafeConn, method string, params interface{}, eventI
 	switch method {
 	case v2.MethodAgentPing:
 		var p struct {
-			TaskID uint   `json:"ping_task_id"`
-			Name   string `json:"ping_task_name"`
-			Type   string `json:"ping_type"`
-			Target string `json:"ping_target"`
+			TaskID      uint   `json:"ping_task_id"`
+			Name        string `json:"ping_task_name"`
+			Type        string `json:"ping_type"`
+			Target      string `json:"ping_target"`
+			RouteTarget string `json:"route_target"`
 		}
 		if err := v2.BindParams(params, &p); err == nil {
 			// 记录后台监控目标，回程线路探测就用这些地址，保证「测的就是你监控的」
-			unit.SetRouteTarget(p.TaskID, p.Name, p.Target, p.Type)
+			unit.SetRouteTarget(p.TaskID, p.Name, p.Target, p.Type, p.RouteTarget)
 			// 同一任务 3 秒内重复下发只执行一次：服务端重复调度、或任务绑定列表
 			// 里同一台机器出现多次时，同一目标会在同一秒收到多组探测包，
 			// 对端 ICMP 限速后表现就是「丢包突然飙高」。
