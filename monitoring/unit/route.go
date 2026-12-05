@@ -217,7 +217,7 @@ var (
 
 // routeStateVersion 标识缓存格式；旧版本缓存（可能含运营商名 / ASN 等
 // 非线路名的脏数据）一律丢弃，等本进程重新探测后再落盘。
-const routeStateVersion = 7
+const routeStateVersion = 8
 
 // routeState 是落盘的探测结果，保证重启后首屏不至于空白。
 type routeState struct {
@@ -314,14 +314,19 @@ func refreshRoutes() {
 func probeRoute(carrier, host string, port int, pingType string) RouteInfo {
 	info := RouteInfo{Carrier: carrier, Target: host, Name: "未知", Tier: "unknown"}
 
-	// TCP/UDP 监控目标：对端多半只开放该端口，用 TCP SYN 探测才有回包
+	// TCP/UDP 监控目标：对端多半只开放该端口，用 TCP SYN 探测才有回包。
+	// 任务里没写端口时按 80 处理（与 tcpPing 的默认值一致）——否则会退回
+	// ICMP 探测，而 TCP 与 ICMP 在 CN2 等线路上常走不同出口，测出来不是一回事。
+	if (pingType == "tcp" || pingType == "udp") && port <= 0 {
+		port = 80
+	}
 	tcp := (pingType == "tcp" || pingType == "udp") && port > 0
 	hops, err := traceroute(host, port, tcp)
 	if err != nil || len(hops) == 0 {
 		return info
 	}
 
-	c := classifyRoute(hops, host)
+	c := classifyRouteFor(hops, host, pingType)
 	info.Name, info.Tier = c.name, c.tier
 	info.Backbone = c.carrier
 	info.Reason = c.reason
@@ -544,6 +549,82 @@ func lookupTXTDoH(name string) []string {
 	return nil
 }
 
+// ---- 省级 ASN 的运营商兜底 ----
+//
+// CDN 边缘节点、省内落地这类短路径不会出现骨干特征跳，落地 ASN 往往是
+// 省级 AS（如广东联通 AS136958、广东电信 AS4134 的省级段）。这类 ASN 不在
+// 骨干表里，只看前缀会一律判「未知」。这里查 AS 名称（Cymru asn.cymru.com）
+// 里的运营商关键字，给一个普通骨干的兜底结论。
+
+var (
+	asnCarrierMu    sync.Mutex
+	asnCarrierCache = map[int]string{} // asn -> 电信/联通/移动，空串表示识别不出
+
+	// asnNameResolver 可在测试中替换
+	asnNameResolver = lookupASNName
+)
+
+func carrierOfASN(asn int) string {
+	if asn <= 0 {
+		return ""
+	}
+	asnCarrierMu.Lock()
+	if v, ok := asnCarrierCache[asn]; ok {
+		asnCarrierMu.Unlock()
+		return v
+	}
+	asnCarrierMu.Unlock()
+
+	name := asnNameResolver(asn)
+	carrier := carrierFromASName(name)
+
+	asnCarrierMu.Lock()
+	asnCarrierCache[asn] = carrier
+	asnCarrierMu.Unlock()
+	return carrier
+}
+
+func carrierFromASName(name string) string {
+	upper := strings.ToUpper(name)
+	switch {
+	case strings.Contains(upper, "UNICOM"):
+		return "联通"
+	case strings.Contains(upper, "CHINANET"), strings.Contains(upper, "CHINA TELECOM"):
+		return "电信"
+	case strings.Contains(upper, "CHINA MOBILE"), strings.Contains(upper, "CMNET"), strings.Contains(upper, "CMCC"):
+		return "移动"
+	}
+	return ""
+}
+
+// lookupASNName 查 AS 名称："AS136958.asn.cymru.com" -> "UNICOM-GuangZhou-IDC - ..."
+func lookupASNName(asn int) string {
+	q := fmt.Sprintf("AS%d.asn.cymru.com", asn)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	txts, err := net.DefaultResolver.LookupTXT(ctx, q)
+	cancel()
+	if err != nil || len(txts) == 0 {
+		txts = lookupTXTDoH(q)
+	}
+	for _, txt := range txts {
+		fields := strings.Split(txt, "|")
+		if len(fields) >= 5 {
+			return fields[4]
+		}
+	}
+	return ""
+}
+
+// lastCNHop 取核心段里最后一个有 ASN 的中国大陆跳（≈落地跳）。
+func lastCNHop(core []hopFacts) (hopFacts, bool) {
+	for i := len(core) - 1; i >= 0; i-- {
+		if core[i].hasASN && core[i].cc == "CN" {
+			return core[i], true
+		}
+	}
+	return hopFacts{}, false
+}
+
 // routeClass 是单条目标的判定结果。
 type routeClass struct {
 	name, tier, carrier, hop string
@@ -681,6 +762,19 @@ func pick(f routeFeature, hop string) routeClass {
 // 判定与目标运营商无关：电信目标回程走 9929 就判 9929，联通目标走
 // CN2 就判 CN2，跨网由 buildRouteLabel 标注，不强行归到本网。
 func classifyRoute(hops []string, target ...string) routeClass {
+	t := ""
+	if len(target) > 0 {
+		t = target[0]
+	}
+	return classifyRouteFor(hops, t, "")
+}
+
+// classifyRouteFor 按探测类型分开兜底：
+//
+//   - tcp / udp：目标是 CDN 域名或业务端口，路径常只有 3~5 跳、直接落在省级 AS
+//     （如广东联通 AS136958），不会有骨干特征跳 —— 先按落地 ASN 的运营商给普通骨干；
+//   - icmp：目标是运营商测试 IP，路径会经过骨干，优先按目标自身 ASN 反推。
+func classifyRouteFor(hops []string, target, pingType string) routeClass {
 	if len(hops) == 0 {
 		return routeClass{name: "未知", tier: "unknown"}
 	}
@@ -728,17 +822,45 @@ func classifyRoute(hops []string, target ...string) routeClass {
 	if ok, hop := firstHit(featCMNET, facts); ok {
 		return pick(featCMNET, hop)
 	}
-	// 规则表外兜底：路径上骨干特征跳全部不回包（境外节点很常见，尤其
-	// traceroute 后段被过滤），此时按「目标地址自己的 ASN 归属」反推线路，
-	// 否则面板只能显示「未知」——信息量为零，用户也无法区分是判错还是没探测到。
-	if len(target) > 0 && target[0] != "" {
-		if asn, _, ok := originASNCached(target[0]); ok {
+	// TCP/UDP 先看落地：CDN 边缘节点路径短，落地就是省级 AS
+	if pingType == "tcp" || pingType == "udp" {
+		if f, hop, ok := carrierFallback(core); ok {
+			return pick(f, hop)
+		}
+	}
+
+	// 路径上骨干特征跳全部不回包（境外节点很常见，尤其 traceroute 后段被过滤）时，
+	// 按「目标地址自己的 ASN 归属」反推线路，否则面板只能显示「未知」。
+	if target != "" {
+		if asn, _, ok := originASNCached(target); ok {
 			if f, found := featureForASN(asn); found {
-				return pick(f, target[0])
+				return pick(f, target)
 			}
 		}
 	}
+
+	// ICMP 或其他类型：最后再按落地 ASN 的运营商兜一次
+	if f, hop, ok := carrierFallback(core); ok {
+		return pick(f, hop)
+	}
 	return routeClass{name: "未知", tier: "unknown"}
+}
+
+// carrierFallback 把落地跳的省级 ASN 映射成该运营商的普通骨干线路。
+func carrierFallback(core []hopFacts) (routeFeature, string, bool) {
+	hop, ok := lastCNHop(core)
+	if !ok {
+		return routeFeature{}, "", false
+	}
+	switch carrierOfASN(hop.asn) {
+	case "电信":
+		return feat163, hop.ip, true
+	case "联通":
+		return feat169, hop.ip, true
+	case "移动":
+		return featCMNET, hop.ip, true
+	}
+	return routeFeature{}, "", false
 }
 
 // featureForASN 把目标地址的 ASN 映射回线路特征。

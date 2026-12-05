@@ -323,3 +323,42 @@ func TestSplitHostPort(t *testing.T) {
 		}
 	}
 }
+
+// CDN 边缘/省内落地：路径只有几跳、没有骨干特征跳，靠 AS 名称里的运营商兜底。
+func TestProvincialASNFallback(t *testing.T) {
+	setASNResolver(t, func(ip string) (int, string) {
+		switch ip {
+		case "122.13.24.8":
+			return 136958, "CN" // 广东联通省级 AS
+		case "183.6.1.1":
+			return 4134, "CN"
+		}
+		return 0, ""
+	})
+	old := asnNameResolver
+	asnNameResolver = func(asn int) string {
+		if asn == 136958 {
+			return "UNICOM-GuangZhou-IDC - China Unicom Guangdong IP network, CN"
+		}
+		return ""
+	}
+	asnCarrierMu.Lock()
+	asnCarrierCache = map[int]string{}
+	asnCarrierMu.Unlock()
+	t.Cleanup(func() {
+		asnNameResolver = old
+		asnCarrierMu.Lock()
+		asnCarrierCache = map[int]string{}
+		asnCarrierMu.Unlock()
+	})
+
+	// 用户实测：gd-cu-v4 CDN 边缘节点，4 跳直达，无 219.158/9929
+	hops := []string{"11.88.64.113", "172.16.66.110", "120.80.139.14", "122.13.24.8"}
+	if got := classifyRoute(hops); got.name != "169" {
+		t.Errorf("provincial unicom fallback = %q, want 169", got.name)
+	}
+	// TCP 探测走独立兜底分支（先按落地 ASN 的运营商）
+	if got := classifyRouteFor(hops, "", "tcp"); got.name != "169" {
+		t.Errorf("tcp provincial fallback = %q, want 169", got.name)
+	}
+}
