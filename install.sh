@@ -417,7 +417,7 @@ fi
 
 if [ "$install_source" = "gitcode" ]; then
     # 国内直连 GitCode 镜像（无需代理）
-    download_url="https://gitcode.com/tzb/komari-agent/releases/${download_path}/${file_name}"
+    download_url="https://gitcode.com/tzb/komari-agent/releases/${download_path}/${file_name}.gz"
 elif [ -n "$github_proxy" ]; then
     # Use proxy for GitHub releases
     download_url="${github_proxy}/https://github.com/tzb0w0/komari-agent/releases/${download_path}/${file_name}"
@@ -449,11 +449,20 @@ dl_ok=""
 for u in $download_urls; do
     log_step "Downloading $file_name ..."
     log_info "URL: ${CYAN}$u${NC}"
-    if curl -fL --connect-timeout 15 -o "$komari_agent_path" "$u" && [ -s "$komari_agent_path" ]; then
+    if [ "$install_source" = "gitcode" ]; then
+        # GitCode 侧是压缩包，下载后解压
+        if command -v gzip >/dev/null 2>&1 && curl -fL --connect-timeout 15 -o "${komari_agent_path}.gz" "$u" && [ -s "${komari_agent_path}.gz" ]; then
+            if gzip -dc "${komari_agent_path}.gz" > "$komari_agent_path"; then
+                rm -f "${komari_agent_path}.gz"
+                dl_ok=1
+                break
+            fi
+        fi
+    elif curl -fL --connect-timeout 15 -o "$komari_agent_path" "$u" && [ -s "$komari_agent_path" ]; then
         dl_ok=1
         break
     fi
-    rm -f "$komari_agent_path"
+    rm -f "$komari_agent_path" "${komari_agent_path}.gz"
 done
 
 if [ -z "$dl_ok" ]; then
