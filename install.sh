@@ -399,7 +399,17 @@ else
 fi
 
 # Construct download URL
-if [ "$version_to_install" = "latest" ]; then
+if [ "$version_to_install" = "latest" ] && [ "$install_source" = "gitcode" ]; then
+    # GitCode 没有 /releases/latest/download 直链，先查 API 拿最新 tag
+    resolved="$(curl -fsSL "https://api.gitcode.com/api/v5/repos/tzb/komari-agent/releases/latest" 2>/dev/null |
+        sed -n 's/.*"tag_name":"\([^"]*\)".*/\1/p' | head -n 1)"
+    if [ -n "$resolved" ]; then
+        version_to_install="$resolved"
+        download_path="download/${version_to_install}"
+    else
+        download_path="latest/download"
+    fi
+elif [ "$version_to_install" = "latest" ]; then
     download_path="latest/download"
 else
     download_path="download/${version_to_install}"
