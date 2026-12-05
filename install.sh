@@ -43,6 +43,7 @@ RUN_UID=$(id -u)
 service_name="komari-agent"
 target_dir="/opt/komari"
 github_proxy=""
+install_source="github" # github / gitcode（国内一键安装用 gitcode）
 install_version="" # New parameter for specifying version
 install_dir_specified=false
 install_no_mirror=false # 关闭自动加速镜像
@@ -93,6 +94,10 @@ while [ $# -gt 0 ]; do
             ;;
         --install-ghproxy)
             github_proxy="$2"
+            shift 2
+            ;;
+        --install-source)
+            install_source="$2"
             shift 2
             ;;
         --install-version)
@@ -400,7 +405,10 @@ else
     download_path="download/${version_to_install}"
 fi
 
-if [ -n "$github_proxy" ]; then
+if [ "$install_source" = "gitcode" ]; then
+    # 国内直连 GitCode 镜像（无需代理）
+    download_url="https://gitcode.com/tzb/komari-agent/releases/${download_path}/${file_name}"
+elif [ -n "$github_proxy" ]; then
     # Use proxy for GitHub releases
     download_url="${github_proxy}/https://github.com/tzb0w0/komari-agent/releases/${download_path}/${file_name}"
 else
